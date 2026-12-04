@@ -1,15 +1,24 @@
 
 import os
+import secrets
 from pathlib import Path
+
+import uvicorn
 from mcp.server.mcpserver import MCPServer
+from starlette.responses import PlainTextResponse
 
-# GameForge AI MCP 서버
-mcp = MCPServer("GameForge File MCP")
+TOKEN = os.environ.get("GAMEFORGE_MCP_TOKEN", "")
 
-# 서버 내부 파일 저장 공간
+if len(TOKEN) < 32:
+    raise RuntimeError(
+        "GAMEFORGE_MCP_TOKEN must contain at least 32 characters"
+    )
+
 ROOT = Path("/app/workspace").resolve()
-ALLOWED_EXTENSIONS = {".cs", ".md", ".txt", ".json"}
 MAX_FILE_SIZE = 200_000
+ALLOWED_EXTENSIONS = {".cs", ".md", ".txt", ".json"}
+
+mcp = MCPServer("GameForge File MCP")
 
 
 def safe_path(filename: str) -> Path:
@@ -26,26 +35,29 @@ def safe_path(filename: str) -> Path:
 
 @mcp.tool()
 def save_game_file(filename: str, content: str) -> str:
-    """게임 기획서 또는 Unity 코드 파일을 저장합니다."""
+    """Unity 코드 또는 게임 기획서를 저장합니다."""
     if len(content.encode("utf-8")) > MAX_FILE_SIZE:
-        return "파일 크기가 제한을 초과했습니다."
+        return "파일 크기 제한을 초과했습니다."
 
     path = safe_path(filename)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
 
-    return f"파일 저장 완료: {path.relative_to(ROOT)}"
+    return f"저장 완료: {path.relative_to(ROOT)}"
 
 
 @mcp.tool()
 def read_game_file(filename: str) -> str:
-    """기존 게임 개발 파일의 내용을 읽습니다."""
+    """저장된 게임 개발 파일을 읽습니다."""
     path = safe_path(filename)
 
     if not path.is_file():
         return "파일을 찾을 수 없습니다."
 
-    return path.read_text(encoding="utf-8")[:MAX_FILE_SIZE]
+    if path.stat().st_size > MAX_FILE_SIZE:
+        return "파일 크기 제한을 초과했습니다."
+
+    return path.read_text(encoding="utf-8")
 
 
 @mcp.tool()
@@ -57,17 +69,56 @@ def list_game_files() -> list[str]:
     return sorted(
         str(p.relative_to(ROOT))
         for p in ROOT.rglob("*")
-        if p.is_file()
+        if p.is_file() and not p.is_symlink()
     )[:200]
 
 
-if __name__ == "__main__":
-    port = int(os.getenv("PORT", "8000"))
+class BearerTokenAuth:
+    def __init__(self, app):
+        self.app = app
 
-    mcp.run(
-        transport="streamable-http",
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            headers = {
+                key.decode("latin-1").lower():
+                value.decode("latin-1")
+                for key, value in scope.get("headers", [])
+            }
+
+            authorization = headers.get(
+                "authorization", ""
+            )
+
+            expected = f"Bearer {TOKEN}"
+
+            if not secrets.compare_digest(
+                authorization, expected
+            ):
+                response = PlainTextResponse(
+                    "Unauthorized",
+                    status_code=401,
+                    headers={
+                        "WWW-Authenticate": "Bearer"
+                    },
+                )
+                await response(scope, receive, send)
+                return
+
+        await self.app(scope, receive, send)
+
+
+mcp_app = mcp.streamable_http_app(
+    stateless_http=True,
+    json_response=True,
+    host="0.0.0.0",
+)
+
+app = BearerTokenAuth(mcp_app)
+
+
+if __name__ == "__main__":
+    uvicorn.run(
+        app,
         host="0.0.0.0",
-        port=port,
-        stateless_http=True,
-        json_response=True,
+        port=int(os.getenv("PORT", "8000")),
     )
