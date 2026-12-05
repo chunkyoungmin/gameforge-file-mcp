@@ -1,0 +1,53 @@
+
+name: GameForge MCP Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t gameforge-mcp-ci .
+
+      - name: Start MCP server
+        run: |
+          docker run -d \
+            --name gameforge-mcp-ci \
+            -p 127.0.0.1:8000:8000 \
+            -e GAMEFORGE_MCP_TOKEN="ci-only-testing-token-0123456789-abcdef" \
+            gameforge-mcp-ci
+          sleep 5
+
+      - name: Check unauthorized request
+        run: |
+          STATUS=$(curl -sS -o /dev/null -w "%{http_code}" \
+            http://127.0.0.1:8000/mcp)
+          echo "Without token: HTTP $STATUS"
+          test "$STATUS" = "401"
+
+      - name: Check authenticated MCP request
+        run: |
+          STATUS=$(curl -sS --max-time 15 \
+            -o /tmp/mcp-result.txt \
+            -w "%{http_code}" \
+            -X POST http://127.0.0.1:8000/mcp \
+            -H "Authorization: Bearer ci-only-testing-token-0123456789-abcdef" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json, text/event-stream" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}')
+          echo "With token: HTTP $STATUS"
+          cat /tmp/mcp-result.txt
+          test "$STATUS" = "200"
+
+      - name: Show server logs
+        if: always()
+        run: docker logs gameforge-mcp-ci || true
