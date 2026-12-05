@@ -66,3 +66,40 @@ jobs:
       - name: Show server logs
         if: always()
         run: docker logs gameforge-mcp-ci || true
+    
+      - name: Test MCP file operations
+        run: |
+          call_mcp() {
+            curl -fsS --max-time 15 \
+              -H "Authorization: Bearer ci-only-testing-token-0123456789-abcdef" \
+              -H "Content-Type: application/json" \
+              -H "Accept: application/json, text/event-stream" \
+              -H "MCP-Protocol-Version: 2025-11-25" \
+              -d "$1" \
+              http://127.0.0.1:8000/mcp
+          }
+
+          call_mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"save_game_file","arguments":{"filename":"tests/TestPlayer.cs","content":"// GAMEFORGE_TEST_OK"}}}' > /tmp/save.json
+
+          call_mcp '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_game_file","arguments":{"filename":"tests/TestPlayer.cs"}}}' > /tmp/read.json
+
+          call_mcp '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_game_files","arguments":{}}}' > /tmp/list.json
+
+          python3 - <<'PY'
+          import json
+
+          results = {}
+          for name in ("save", "read", "list"):
+              with open(f"/tmp/{name}.json") as f:
+                  response = json.load(f)
+              assert "error" not in response, response
+              assert not response["result"].get("isError", False), response
+              results[name] = response
+
+          assert "GAMEFORGE_TEST_OK" in str(results["read"])
+          assert "tests/TestPlayer.cs" in str(results["list"])
+
+          print("PASS: save_game_file")
+          print("PASS: read_game_file")
+          print("PASS: list_game_files")
+          PY
