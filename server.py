@@ -1,4 +1,4 @@
-
+import json
 import os
 import secrets
 from pathlib import Path
@@ -74,51 +74,109 @@ def list_game_files() -> list[str]:
 
 
 class BearerTokenAuth:
+    PUBLIC_METHODS = frozenset({
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+    })
+    MAX_PUBLIC_BODY = 16_384
+
     def __init__(self, app):
         self.app = app
 
+    @staticmethod
+    async def unauthorized(scope, receive, send):
+        response = PlainTextResponse(
+            "Unauthorized",
+            status_code=401,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+        await response(scope, receive, send)
+
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            headers = {
-                key.decode("latin-1").lower():
-                value.decode("latin-1")
-                for key, value in scope.get("headers", [])
-            }
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
 
-            authorization = headers.get(
-                "authorization", ""
-            )
+        auth_headers = [
+            value
+            for key, value in scope["headers"]
+            if key.lower() == b"authorization"
+        ]
 
-            expected = f"Bearer {TOKEN}"
-
-            if not secrets.compare_digest(
-                authorization, expected
+        # 헤더가 있으면 기존처럼 정확한 토큰이 있어야 통과합니다.
+        if auth_headers:
+            expected = f"Bearer {TOKEN}".encode("utf-8")
+            if len(auth_headers) == 1 and secrets.compare_digest(
+                auth_headers[0], expected
             ):
-                response = PlainTextResponse(
-                    "Unauthorized",
-                    status_code=401,
-                    headers={
-                        "WWW-Authenticate": "Bearer"
-                    },
-                )
+                await self.app(scope, receive, send)
+            else:
+                await self.unauthorized(scope, receive, send)
+            return
+
+        # 인증 없는 요청은 MCP 엔드포인트의 POST에만 예외를 적용합니다.
+        if scope["method"] != "POST" or scope["path"] != "/mcp":
+            await self.unauthorized(scope, receive, send)
+            return
+
+        body = bytearray()
+        while True:
+            event = await receive()
+            if event["type"] == "http.disconnect":
+                return
+
+            chunk = event.get("body", b"")
+            if len(body) + len(chunk) > self.MAX_PUBLIC_BODY:
+                response = PlainTextResponse("Payload Too Large", status_code=413)
                 await response(scope, receive, send)
                 return
 
-        await self.app(scope, receive, send)
+            body.extend(chunk)
+            if not event.get("more_body", False):
+                break
 
+        try:
+            request = json.loads(body.decode("utf-8"))
+            method = request.get("method") if isinstance(request, dict) else None
+            allowed = (
+                isinstance(request, dict)
+                and request.get("jsonrpc") == "2.0"
+                and isinstance(method, str)
+                and method in self.PUBLIC_METHODS
+            )
+            # 검사한 객체를 다시 직렬화해, 같은 내용만 MCP 앱에 전달합니다.
+            forwarded_body = (
+                json.dumps(request, allow_nan=False).encode("ascii")
+                if allowed else None
+            )
+        except (ValueError, RecursionError):
+            forwarded_body = None
 
-mcp_app = mcp.streamable_http_app(
-    stateless_http=True,
-    json_response=True,
-    host="0.0.0.0",
-)
+        if forwarded_body is None:
+            await self.unauthorized(scope, receive, send)
+            return
 
-app = BearerTokenAuth(mcp_app)
+        # 위에서 읽은 본문을 MCP 앱이 다시 읽을 수 있게 전달합니다.
+        delivered = False
 
+        async def replay_receive():
+            nonlocal delivered
+            if delivered:
+                return await receive()
+            delivered = True
+            return {
+                "type": "http.request",
+                "body": forwarded_body,
+                "more_body": False,
+            }
 
-if __name__ == "__main__":
-    uvicorn.run(
-        app,
-        host="0.0.0.0",
-        port=int(os.getenv("PORT", "8000")),
-    )
+        forwarded_scope = dict(scope)
+        forwarded_scope["headers"] = [
+            (key, value)
+            for key, value in scope["headers"]
+            if key.lower() != b"content-length"
+        ] + [(b"content-length", str(len(forwarded_body)).encode("ascii"))]
+
+        await self.app(forwarded_scope, replay_receive, send)
+
