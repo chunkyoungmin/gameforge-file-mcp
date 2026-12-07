@@ -179,4 +179,13 @@ class BearerTokenAuth:
         ] + [(b"content-length", str(len(forwarded_body)).encode("ascii"))]
 
         await self.app(forwarded_scope, replay_receive, send)
+if __name__ == "__main__":
+    app = mcp.streamable_http_app()
+    app = BearerTokenAuth(app)
+
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", "8000")),
+    )
 
