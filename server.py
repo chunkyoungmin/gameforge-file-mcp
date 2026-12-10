@@ -11,7 +11,9 @@ TOKEN = os.environ.get("GAMEFORGE_MCP_TOKEN", "")
 
 if len(TOKEN) < 32:
     raise RuntimeError(
-        "GAMEFORGE_MCP_TOKEN must contain at least 32 characters"
+        TOKEN = os.environ.get("GAMEFORGE_MCP_TOKEN", "")
+        TOKEN_CONFIGURED = len(TOKEN) >= 32
+
     )
 
 ROOT = Path("/app/workspace").resolve()
@@ -101,19 +103,21 @@ class BearerTokenAuth:
         auth_headers = [
             value
             for key, value in scope["headers"]
-            if key.lower() == b"authorization"
+            if key.lower() == b"x-gameforge-token"
         ]
 
-        # 헤더가 있으면 기존처럼 정확한 토큰이 있어야 통과합니다.
         if auth_headers:
             expected = TOKEN.encode("utf-8")
-            if len(auth_headers) == 1 and secrets.compare_digest(
-                auth_headers[0], expected
-            ):
-                await self.app(scope, receive, send)
-            else:
-                await self.unauthorized(scope, receive, send)
-            return
+        if (
+            TOKEN_CONFIGURED
+            and len(auth_headers) == 1
+            and secrets.compare_digest(auth_headers[0], expected)
+        ):
+            await self.app(scope, receive, send)
+        else:
+            await self.unauthorized(scope, receive, send)
+        return
+
 
         # 인증 없는 요청은 MCP 엔드포인트의 POST에만 예외를 적용합니다.
         if scope["method"] != "POST" or scope["path"] != "/mcp":
