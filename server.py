@@ -106,7 +106,7 @@ class BearerTokenAuth:
 
         # 헤더가 있으면 기존처럼 정확한 토큰이 있어야 통과합니다.
         if auth_headers:
-            expected = f"Bearer {TOKEN}".encode("utf-8")
+            expected = TOKEN.encode("utf-8")
             if len(auth_headers) == 1 and secrets.compare_digest(
                 auth_headers[0], expected
             ):
@@ -175,7 +175,7 @@ class BearerTokenAuth:
         forwarded_scope["headers"] = [
             (key, value)
             for key, value in scope["headers"]
-            if key.lower() != b"content-length"
+            if key.lower() == b"x-gameforge-token"
         ] + [(b"content-length", str(len(forwarded_body)).encode("ascii"))]
 
         await self.app(forwarded_scope, replay_receive, send)
