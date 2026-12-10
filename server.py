@@ -8,13 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from starlette.responses import PlainTextResponse
 
 TOKEN = os.environ.get("GAMEFORGE_MCP_TOKEN", "")
-
-if len(TOKEN) < 32:
-    raise RuntimeError(
-        TOKEN = os.environ.get("GAMEFORGE_MCP_TOKEN", "")
-        TOKEN_CONFIGURED = len(TOKEN) >= 32
-
-    )
+TOKEN_CONFIGURED = len(TOKEN) >= 32
 
 ROOT = Path("/app/workspace").resolve()
 MAX_FILE_SIZE = 200_000
@@ -75,7 +69,7 @@ def list_game_files() -> list[str]:
     )[:200]
 
 
-class BearerTokenAuth:
+class GameForgeTokenAuth:
     PUBLIC_METHODS = frozenset({
         "initialize",
         "notifications/initialized",
@@ -88,11 +82,7 @@ class BearerTokenAuth:
 
     @staticmethod
     async def unauthorized(scope, receive, send):
-        response = PlainTextResponse(
-            "Unauthorized",
-            status_code=401,
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        response = PlainTextResponse("Unauthorized", status_code=401)
         await response(scope, receive, send)
 
     async def __call__(self, scope, receive, send):
@@ -106,20 +96,21 @@ class BearerTokenAuth:
             if key.lower() == b"x-gameforge-token"
         ]
 
+        # 토큰 헤더가 있으면 유효한 값 하나만 허용합니다.
         if auth_headers:
-            expected = TOKEN.encode("utf-8")
-        if (
-            TOKEN_CONFIGURED
-            and len(auth_headers) == 1
-            and secrets.compare_digest(auth_headers[0], expected)
-        ):
-            await self.app(scope, receive, send)
-        else:
-            await self.unauthorized(scope, receive, send)
-        return
+            if (
+                TOKEN_CONFIGURED
+                and len(auth_headers) == 1
+                and secrets.compare_digest(
+                    auth_headers[0], TOKEN.encode("utf-8")
+                )
+            ):
+                await self.app(scope, receive, send)
+            else:
+                await self.unauthorized(scope, receive, send)
+            return
 
-
-        # 인증 없는 요청은 MCP 엔드포인트의 POST에만 예외를 적용합니다.
+        # 토큰이 없는 요청은 /mcp POST의 공개 메서드만 허용합니다.
         if scope["method"] != "POST" or scope["path"] != "/mcp":
             await self.unauthorized(scope, receive, send)
             return
@@ -149,7 +140,6 @@ class BearerTokenAuth:
                 and isinstance(method, str)
                 and method in self.PUBLIC_METHODS
             )
-            # 검사한 객체를 다시 직렬화해, 같은 내용만 MCP 앱에 전달합니다.
             forwarded_body = (
                 json.dumps(request, allow_nan=False).encode("ascii")
                 if allowed else None
@@ -161,7 +151,7 @@ class BearerTokenAuth:
             await self.unauthorized(scope, receive, send)
             return
 
-        # 위에서 읽은 본문을 MCP 앱이 다시 읽을 수 있게 전달합니다.
+        # 이미 읽은 요청 본문을 MCP 앱에 다시 전달합니다.
         delivered = False
 
         async def replay_receive():
@@ -179,17 +169,17 @@ class BearerTokenAuth:
         forwarded_scope["headers"] = [
             (key, value)
             for key, value in scope["headers"]
-            if key.lower() == b"x-gameforge-token"
+            if key.lower() != b"content-length"
         ] + [(b"content-length", str(len(forwarded_body)).encode("ascii"))]
 
         await self.app(forwarded_scope, replay_receive, send)
+
+
 if __name__ == "__main__":
-    app = mcp.streamable_http_app()
-    app = BearerTokenAuth(app)
+    app = GameForgeTokenAuth(mcp.streamable_http_app())
 
     uvicorn.run(
         app,
         host="0.0.0.0",
         port=int(os.environ.get("PORT", "8000")),
     )
-
