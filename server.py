@@ -10,7 +10,7 @@ from starlette.responses import PlainTextResponse
 TOKEN = os.environ.get("GAMEFORGE_MCP_TOKEN", "")
 TOKEN_CONFIGURED = len(TOKEN) >= 32
 
-ROOT = Path("/app/workspace").resolve()
+ROOT = Path("/home/mcp/workspace").resolve()
 MAX_FILE_SIZE = 200_000
 ALLOWED_EXTENSIONS = {".cs", ".md", ".txt", ".json"}
 
@@ -33,13 +33,21 @@ def safe_path(filename: str) -> Path:
 def save_game_file(filename: str, content: str) -> str:
     """Unity 코드 또는 게임 기획서를 저장합니다."""
     if len(content.encode("utf-8")) > MAX_FILE_SIZE:
-        return "파일 크기 제한을 초과했습니다."
+        return "저장 실패: 파일 크기 제한을 초과했습니다."
 
-    path = safe_path(filename)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    try:
+        path = safe_path(filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    except ValueError as exc:
+        return f"저장 실패: {exc}"
+    except PermissionError:
+        return "저장 실패: 서버의 저장 폴더 또는 파일에 쓰기 권한이 없습니다."
+    except OSError as exc:
+        return f"저장 실패: {type(exc).__name__} (errno={exc.errno})"
 
     return f"저장 완료: {path.relative_to(ROOT)}"
+
 
 
 @mcp.tool()
