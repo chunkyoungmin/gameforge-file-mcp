@@ -76,6 +76,54 @@ def list_game_files() -> list[str]:
         if p.is_file() and not p.is_symlink()
     )[:200]
 
+@mcp.tool()
+def update_game_file(filename: str, content: str) -> str:
+    """기존 게임 개발 파일의 본문 전체를 교체합니다. 없는 파일은 만들지 않습니다."""
+    try:
+        data = content.encode("utf-8")
+        if len(data) > MAX_FILE_SIZE:
+            return "수정 실패: 파일 크기 제한을 초과했습니다."
+
+        path = safe_path(filename)
+        if not path.is_file():
+            return "수정 실패: 기존 파일을 찾을 수 없습니다."
+
+        # r+b는 기존 파일만 열고, 없는 파일을 새로 만들지 않습니다.
+        with path.open("r+b") as file:
+            file.write(data)
+            file.truncate()
+
+        return f"수정 완료: {path.relative_to(ROOT)}"
+    except FileNotFoundError:
+        return "수정 실패: 기존 파일을 찾을 수 없습니다."
+    except PermissionError:
+        return "수정 실패: 파일에 쓰기 권한이 없습니다."
+    except ValueError as exc:
+        return f"수정 실패: {exc}"
+    except OSError as exc:
+        return f"수정 실패: {type(exc).__name__} (errno={exc.errno})"
+
+
+@mcp.tool()
+def delete_game_file(filename: str) -> str:
+    """지정한 게임 개발 파일 하나를 삭제합니다. 폴더는 삭제하지 않습니다."""
+    try:
+        path = safe_path(filename)
+        if not path.is_file():
+            return "삭제 실패: 파일을 찾을 수 없습니다."
+
+        path.unlink()
+        return f"삭제 완료: {path.relative_to(ROOT)}"
+    except FileNotFoundError:
+        return "삭제 실패: 파일을 찾을 수 없습니다."
+    except PermissionError:
+        return "삭제 실패: 파일을 삭제할 권한이 없습니다."
+    except ValueError as exc:
+        return f"삭제 실패: {exc}"
+    except OSError as exc:
+        return f"삭제 실패: {type(exc).__name__} (errno={exc.errno})"
+
+
 
 class GameForgeTokenAuth:
     PUBLIC_METHODS = frozenset({
